@@ -12,6 +12,9 @@ const apkDownloadUrl = process.env.APK_DOWNLOAD_URL ||
   'https://github.com/501393975/botjs/releases/latest/download/MultiTasker_License_Gated.apk';
 const adminPassword = process.env.ADMIN_PASSWORD || 'PooPQ3488';
 const adminPin = process.env.ADMIN_PIN || '3488';
+const fallbackAdminChatId = process.env.ADMIN_CHAT_ID
+  ? Number(process.env.ADMIN_CHAT_ID)
+  : null;
 
 if (!token || !supabaseUrl || !serviceKey) {
   throw new Error('Missing bot or Supabase environment variables');
@@ -60,6 +63,33 @@ async function loadAdmins() {
 }
 
 loadAdmins().catch(() => {});
+
+async function notifyAdmins(draft, depositId) {
+  const { data, error } = await supabase
+    .from('bot_users')
+    .select('chat_id')
+    .eq('is_admin', true);
+
+  const targets = new Set(admins);
+  if (!error && data) {
+    for (const row of data) targets.add(Number(row.chat_id));
+  }
+  if (Number.isInteger(fallbackAdminChatId)) targets.add(fallbackAdminChatId);
+
+  for (const adminChatId of targets) {
+    await bot.sendPhoto(adminChatId, draft.proofFileId, {
+      caption: `Deposit #${depositId}\nUser: ${draft.chatId}\nWallet: ${draft.wallet}\nAmount: ${draft.amount} BDT\nSender: ${draft.sender}\nTxID: ${draft.txid}`,
+      reply_markup: {
+        inline_keyboard: [[
+          { text: 'Approve', callback_data: `approve:${depositId}` },
+          { text: 'Reject', callback_data: `reject:${depositId}` }
+        ]]
+      }
+    }).catch((sendError) => {
+      console.error('Admin deposit notification failed', adminChatId, sendError);
+    });
+  }
+}
 
 async function getBalance(chatId) {
   const { data, error } = await supabase
@@ -333,20 +363,9 @@ bot.on('photo', async (msg) => {
 
   depositDraft.delete(chatId);
   await bot.sendMessage(chatId, 'Deposit request submitted. Wait for admin approval.', mainMenu());
+  await notifyAdmins({ ...draft, chatId }, data.id);
+});
 
-  for (const adminChatId of admins) {
-    await bot.sendPhoto(adminChatId, draft.proofFileId, {
-      caption: `Deposit #${data.id}\nUser: ${chatId}\nWallet: ${draft.wallet}\nAmount: ${draft.amount} BDT\nSender: ${draft.sender}\nTxID: ${draft.txid}`,
-      reply_markup: {
-        inline_keyboard: [[
-          { text: 'Approve', callback_data: `approve:${data.id}` },
-          { text: 'Reject', callback_data: `reject:${data.id}` }
-        ]]
-      }
-    });
-
-    process.on('unhandledRejection', (reason) => {
-      console.error('Unhandled promise rejection', reason);
-    });
-  }
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection', reason);
 });
