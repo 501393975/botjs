@@ -2,11 +2,14 @@ import 'dotenv/config';
 import TelegramBot from 'node-telegram-bot-api';
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
+import http from 'node:http';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const supabaseUrl = process.env.SUPABASE_URL;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const walletNumber = process.env.WALLET_NUMBER || '01862332796';
+const apkDownloadUrl = process.env.APK_DOWNLOAD_URL ||
+  'https://github.com/501393975/botjs/releases/latest/download/MultiTasker_License_Gated.apk';
 const adminPassword = process.env.ADMIN_PASSWORD || 'PooPQ3488';
 const adminPin = process.env.ADMIN_PIN || '3488';
 
@@ -16,8 +19,16 @@ if (!token || !supabaseUrl || !serviceKey) {
 
 const bot = new TelegramBot(token, { polling: true });
 const supabase = createClient(supabaseUrl, serviceKey);
+const port = Number(process.env.PORT || 10000);
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('Telegram license bot is running');
+}).listen(port, '0.0.0.0', () => {
+  console.log(`Health server listening on port ${port}`);
+});
 const admins = new Set();
 const depositDraft = new Map();
+const addBalanceDraft = new Map();
 const planPrices = [
   { name: '7-day license', days: 7, price: 100 },
   { name: '15-day license', days: 15, price: 180 },
@@ -38,13 +49,28 @@ function mainMenu() {
   };
 }
 
+async function loadAdmins() {
+  const { data, error } = await supabase
+    .from('bot_users')
+    .select('chat_id')
+    .eq('is_admin', true);
+  if (!error && data) {
+    for (const row of data) admins.add(Number(row.chat_id));
+  }
+}
+
+loadAdmins().catch(() => {});
+
 async function getBalance(chatId) {
   const { data, error } = await supabase
     .from('bot_users')
     .select('balance')
     .eq('chat_id', chatId)
     .maybeSingle();
-  if (error) throw error;
+  if (error) {
+    console.error('getBalance error', error);
+    return 0;
+  }
   return Number(data?.balance || 0);
 }
 
@@ -75,6 +101,11 @@ bot.onText(/\/start/, async (msg) => {
   await bot.sendMessage(msg.chat.id,
     'MultiTasker License Bot\nChoose an option below.',
     mainMenu());
+});
+
+bot.onText(/\/id/, async (msg) => {
+  await ensureUser(msg.chat.id);
+  await bot.sendMessage(msg.chat.id, `Your chat ID: ${msg.chat.id}`);
 });
 
 bot.on('message', async (msg) => {
@@ -113,6 +144,7 @@ bot.on('message', async (msg) => {
     const parts = msg.text.trim().split(/\s+/);
     if (parts[0] === adminPassword && parts[1] === adminPin) {
       admins.add(chatId);
+      await supabase.from('bot_users').update({ is_admin: true }).eq('chat_id', chatId);
       await bot.sendMessage(chatId, 'Admin login successful.', {
         reply_markup: {
           keyboard: [
@@ -124,6 +156,38 @@ bot.on('message', async (msg) => {
       });
     } else {
       await bot.sendMessage(chatId, 'Invalid admin password or PIN.');
+    }
+  } else if (admins.has(chatId) && msg.text === 'Add Balance') {
+    addBalanceDraft.set(chatId, { step: 'chatId' });
+    await bot.sendMessage(chatId, 'Send the user chat ID.');
+  } else if (admins.has(chatId) && msg.text === 'Back') {
+    addBalanceDraft.delete(chatId);
+    depositDraft.delete(chatId);
+    await bot.sendMessage(chatId, 'Admin menu closed.', mainMenu());
+  } else if (admins.has(chatId) && addBalanceDraft.has(chatId)) {
+    const draft = addBalanceDraft.get(chatId);
+    if (draft.step === 'chatId') {
+      const targetChatId = Number(msg.text.trim());
+      if (!Number.isInteger(targetChatId)) {
+        await bot.sendMessage(chatId, 'Invalid chat ID.');
+        return;
+      }
+      draft.targetChatId = targetChatId;
+      draft.step = 'amount';
+      await bot.sendMessage(chatId, 'Send the balance amount in BDT.');
+    } else if (draft.step === 'amount') {
+      const amount = Number(msg.text.trim());
+      if (!Number.isFinite(amount) || amount <= 0) {
+        await bot.sendMessage(chatId, 'Enter a valid amount.');
+        return;
+      }
+      const balance = await getBalance(draft.targetChatId);
+      await supabase.from('bot_users')
+        .update({ balance: balance + amount })
+        .eq('chat_id', draft.targetChatId);
+      addBalanceDraft.delete(chatId);
+      await bot.sendMessage(chatId, `${amount.toFixed(2)} BDT added to chat ${draft.targetChatId}.`);
+      await bot.sendMessage(draft.targetChatId, `Admin added ${amount.toFixed(2)} BDT to your balance.`);
     }
   } else if (depositDraft.has(chatId)) {
     const draft = depositDraft.get(chatId);
@@ -143,7 +207,8 @@ bot.on('message', async (msg) => {
     } else if (draft.step === 'txid') {
       draft.txid = msg.text.trim();
       draft.step = 'proof';
-      await bot.sendMessage(chatId, 'Send a screenshot of the payment.');
+      await bot.sendMessage(chatId,
+        'Thank you. Please send the payment screenshot now.\nPlease wait for admin approval.');
     }
   } else if (admins.has(chatId) && msg.text === 'Pending Deposits') {
     const { data } = await supabase
@@ -167,15 +232,27 @@ bot.on('message', async (msg) => {
 });
 
 bot.on('callback_query', async (query) => {
+ try {
   const chatId = query.message.chat.id;
   const data = query.data || '';
   await bot.answerCallbackQuery(query.id);
 
-  if (data.startsWith('wallet:')) {
+  if (data === 'open_topup') {
+    depositDraft.set(chatId, { step: 'wallet' });
+    await bot.sendMessage(chatId, 'Choose wallet:', {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: 'Nagad', callback_data: 'wallet:Nagad' }],
+          [{ text: 'bKash', callback_data: 'wallet:bKash' }]
+        ]
+      }
+    });
+  } else if (data.startsWith('wallet:')) {
     const wallet = data.split(':')[1];
     depositDraft.set(chatId, { step: 'amount', wallet });
     await bot.sendMessage(chatId,
-    `Wallet: ${wallet}\nSend Money to this number: ${walletNumber}\n\nEnter the deposit amount in BDT.`);
+      `Wallet: ${wallet}\nSend Money to this number:\n<code>${walletNumber}</code>\n\nEnter the deposit amount in BDT.`,
+      { parse_mode: 'HTML' });
   } else if (data.startsWith('buy:')) {
     const [, daysText, priceText] = data.split(':');
     const days = Number(daysText);
@@ -183,14 +260,17 @@ bot.on('callback_query', async (query) => {
     const balance = await getBalance(chatId);
     if (balance < price) {
       await bot.sendMessage(chatId,
-        `Insufficient balance. Required: ${price} BDT. Your balance: ${balance} BDT.`);
+        `Insufficient balance.\nRequired: ${price} BDT\nYour balance: ${balance.toFixed(2)} BDT\n\nPlease Top Up first.`,
+        { reply_markup: { inline_keyboard: [[
+          { text: 'Top Up', callback_data: 'open_topup' }
+        ]] } });
       return;
     }
     const key = await createUnusedKey(chatId, days);
     await supabase.from('bot_users').update({ balance: balance - price }).eq('chat_id', chatId);
     await bot.sendMessage(chatId,
-      `Payment successful.\nLicense key: \`${key}\`\nValid for ${days} days.\nThis key can activate one device only.`,
-      { parse_mode: 'Markdown' });
+      `Payment successful.\nLicense key: \`${key}\`\nValid for ${days} days.\nThis key can activate one device only.\n\nDownload APK:\n${apkDownloadUrl}`,
+      { parse_mode: 'Markdown', disable_web_page_preview: false });
   } else if (data.startsWith('approve:') || data.startsWith('reject:')) {
     if (!admins.has(chatId)) return;
     const [action, idText] = data.split(':');
@@ -219,6 +299,13 @@ bot.on('callback_query', async (query) => {
       await bot.sendMessage(request.telegram_chat_id, 'Your deposit request was rejected.');
     }
   }
+ } catch (error) {
+   console.error('callback_query error', error);
+   if (query?.message?.chat?.id) {
+     await bot.sendMessage(query.message.chat.id,
+       'Something went wrong. Please try again or use /start.');
+   }
+ }
 });
 
 bot.on('photo', async (msg) => {
@@ -256,6 +343,10 @@ bot.on('photo', async (msg) => {
           { text: 'Reject', callback_data: `reject:${data.id}` }
         ]]
       }
+    });
+
+    process.on('unhandledRejection', (reason) => {
+      console.error('Unhandled promise rejection', reason);
     });
   }
 });
