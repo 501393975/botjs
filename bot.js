@@ -144,36 +144,6 @@ bot.on('message', async (msg) => {
       draft.txid = msg.text.trim();
       draft.step = 'proof';
       await bot.sendMessage(chatId, 'Send a screenshot of the payment.');
-    } else if (draft.step === 'proof') {
-      if (!msg.photo?.length) {
-        await bot.sendMessage(chatId, 'Please send a screenshot image.');
-        return;
-      }
-      draft.proofFileId = msg.photo.at(-1).file_id;
-      const { data, error } = await supabase.from('deposit_requests').insert({
-        telegram_chat_id: chatId,
-        wallet_name: draft.wallet,
-        sender_number: draft.sender,
-        amount: draft.amount,
-        txid: draft.txid,
-        proof_file_id: draft.proofFileId
-      }).select('id').single();
-      if (error) throw error;
-
-      depositDraft.delete(chatId);
-      await bot.sendMessage(chatId, 'Deposit request submitted. Wait for admin approval.', mainMenu());
-
-      for (const adminChatId of admins) {
-        await bot.sendPhoto(adminChatId, draft.proofFileId, {
-          caption: `Deposit #${data.id}\nUser: ${chatId}\nWallet: ${draft.wallet}\nAmount: ${draft.amount} BDT\nSender: ${draft.sender}\nTxID: ${draft.txid}`,
-          reply_markup: {
-            inline_keyboard: [[
-              { text: 'Approve', callback_data: `approve:${data.id}` },
-              { text: 'Reject', callback_data: `reject:${data.id}` }
-            ]]
-          }
-        });
-      }
     }
   } else if (admins.has(chatId) && msg.text === 'Pending Deposits') {
     const { data } = await supabase
@@ -248,5 +218,44 @@ bot.on('callback_query', async (query) => {
         .eq('id', id);
       await bot.sendMessage(request.telegram_chat_id, 'Your deposit request was rejected.');
     }
+  }
+});
+
+bot.on('photo', async (msg) => {
+  const chatId = msg.chat.id;
+  const draft = depositDraft.get(chatId);
+  if (!draft || draft.step !== 'proof') {
+    await bot.sendMessage(chatId, 'Please start Top Up first and follow the deposit steps.');
+    return;
+  }
+
+  draft.proofFileId = msg.photo.at(-1).file_id;
+  const { data, error } = await supabase.from('deposit_requests').insert({
+    telegram_chat_id: chatId,
+    wallet_name: draft.wallet,
+    sender_number: draft.sender,
+    amount: draft.amount,
+    txid: draft.txid,
+    proof_file_id: draft.proofFileId
+  }).select('id').single();
+
+  if (error) {
+    await bot.sendMessage(chatId, 'Could not submit deposit. Please try again.');
+    return;
+  }
+
+  depositDraft.delete(chatId);
+  await bot.sendMessage(chatId, 'Deposit request submitted. Wait for admin approval.', mainMenu());
+
+  for (const adminChatId of admins) {
+    await bot.sendPhoto(adminChatId, draft.proofFileId, {
+      caption: `Deposit #${data.id}\nUser: ${chatId}\nWallet: ${draft.wallet}\nAmount: ${draft.amount} BDT\nSender: ${draft.sender}\nTxID: ${draft.txid}`,
+      reply_markup: {
+        inline_keyboard: [[
+          { text: 'Approve', callback_data: `approve:${data.id}` },
+          { text: 'Reject', callback_data: `reject:${data.id}` }
+        ]]
+      }
+    });
   }
 });
