@@ -202,7 +202,8 @@ bot.on('message', async (msg) => {
     } else if (draft.step === 'txid') {
       draft.txid = msg.text.trim();
       draft.step = 'proof';
-      await bot.sendMessage(chatId, 'Send a screenshot of the payment.');
+      await bot.sendMessage(chatId,
+        'Thank you. Please send the payment screenshot now.\nPlease wait for admin approval.');
     }
   } else if (admins.has(chatId) && msg.text === 'Pending Deposits') {
     const { data } = await supabase
@@ -230,11 +231,22 @@ bot.on('callback_query', async (query) => {
   const data = query.data || '';
   await bot.answerCallbackQuery(query.id);
 
-  if (data.startsWith('wallet:')) {
+  if (data === 'open_topup') {
+    depositDraft.set(chatId, { step: 'wallet' });
+    await bot.sendMessage(chatId, 'Choose wallet:', {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: 'Nagad', callback_data: 'wallet:Nagad' }],
+          [{ text: 'bKash', callback_data: 'wallet:bKash' }]
+        ]
+      }
+    });
+  } else if (data.startsWith('wallet:')) {
     const wallet = data.split(':')[1];
     depositDraft.set(chatId, { step: 'amount', wallet });
     await bot.sendMessage(chatId,
-    `Wallet: ${wallet}\nSend Money to this number: ${walletNumber}\n\nEnter the deposit amount in BDT.`);
+      `Wallet: ${wallet}\nSend Money to this number:\n<code>${walletNumber}</code>\n\nEnter the deposit amount in BDT.`,
+      { parse_mode: 'HTML' });
   } else if (data.startsWith('buy:')) {
     const [, daysText, priceText] = data.split(':');
     const days = Number(daysText);
@@ -242,7 +254,10 @@ bot.on('callback_query', async (query) => {
     const balance = await getBalance(chatId);
     if (balance < price) {
       await bot.sendMessage(chatId,
-        `Insufficient balance. Required: ${price} BDT. Your balance: ${balance} BDT.`);
+        `Insufficient balance.\nRequired: ${price} BDT\nYour balance: ${balance.toFixed(2)} BDT\n\nPlease Top Up first.`,
+        { reply_markup: { inline_keyboard: [[
+          { text: 'Top Up', callback_data: 'open_topup' }
+        ]] } });
       return;
     }
     const key = await createUnusedKey(chatId, days);
