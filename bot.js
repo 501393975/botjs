@@ -65,7 +65,10 @@ async function getBalance(chatId) {
     .select('balance')
     .eq('chat_id', chatId)
     .maybeSingle();
-  if (error) throw error;
+  if (error) {
+    console.error('getBalance error', error);
+    return 0;
+  }
   return Number(data?.balance || 0);
 }
 
@@ -227,6 +230,7 @@ bot.on('message', async (msg) => {
 });
 
 bot.on('callback_query', async (query) => {
+ try {
   const chatId = query.message.chat.id;
   const data = query.data || '';
   await bot.answerCallbackQuery(query.id);
@@ -293,6 +297,13 @@ bot.on('callback_query', async (query) => {
       await bot.sendMessage(request.telegram_chat_id, 'Your deposit request was rejected.');
     }
   }
+ } catch (error) {
+   console.error('callback_query error', error);
+   if (query?.message?.chat?.id) {
+     await bot.sendMessage(query.message.chat.id,
+       'Something went wrong. Please try again or use /start.');
+   }
+ }
 });
 
 bot.on('photo', async (msg) => {
@@ -330,6 +341,10 @@ bot.on('photo', async (msg) => {
           { text: 'Reject', callback_data: `reject:${data.id}` }
         ]]
       }
+    });
+
+    process.on('unhandledRejection', (reason) => {
+      console.error('Unhandled promise rejection', reason);
     });
   }
 });
