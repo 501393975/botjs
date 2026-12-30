@@ -155,6 +155,10 @@ bot.on('message', async (msg) => {
   } else if (admins.has(chatId) && msg.text === 'Add Balance') {
     addBalanceDraft.set(chatId, { step: 'chatId' });
     await bot.sendMessage(chatId, 'Send the user chat ID.');
+  } else if (admins.has(chatId) && msg.text === 'Back') {
+    addBalanceDraft.delete(chatId);
+    depositDraft.delete(chatId);
+    await bot.sendMessage(chatId, 'Admin menu closed.', mainMenu());
   } else if (admins.has(chatId) && addBalanceDraft.has(chatId)) {
     const draft = addBalanceDraft.get(chatId);
     if (draft.step === 'chatId') {
@@ -180,8 +184,6 @@ bot.on('message', async (msg) => {
       await bot.sendMessage(chatId, `${amount.toFixed(2)} BDT added to chat ${draft.targetChatId}.`);
       await bot.sendMessage(draft.targetChatId, `Admin added ${amount.toFixed(2)} BDT to your balance.`);
     }
-  } else if (admins.has(chatId) && msg.text === 'Back') {
-    await bot.sendMessage(chatId, 'Admin menu closed.', mainMenu());
   } else if (depositDraft.has(chatId)) {
     const draft = depositDraft.get(chatId);
     if (draft.step === 'amount') {
