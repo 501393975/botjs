@@ -2,6 +2,7 @@ import 'dotenv/config';
 import TelegramBot from 'node-telegram-bot-api';
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
+import http from 'node:http';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const supabaseUrl = process.env.SUPABASE_URL;
@@ -16,6 +17,13 @@ if (!token || !supabaseUrl || !serviceKey) {
 
 const bot = new TelegramBot(token, { polling: true });
 const supabase = createClient(supabaseUrl, serviceKey);
+const port = Number(process.env.PORT || 10000);
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('Telegram license bot is running');
+}).listen(port, '0.0.0.0', () => {
+  console.log(`Health server listening on port ${port}`);
+});
 const admins = new Set();
 const depositDraft = new Map();
 const planPrices = [
