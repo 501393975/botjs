@@ -26,6 +26,7 @@ http.createServer((req, res) => {
 });
 const admins = new Set();
 const depositDraft = new Map();
+const addBalanceDraft = new Map();
 const planPrices = [
   { name: '7-day license', days: 7, price: 100 },
   { name: '15-day license', days: 15, price: 180 },
@@ -45,6 +46,18 @@ function mainMenu() {
     }
   };
 }
+
+async function loadAdmins() {
+  const { data, error } = await supabase
+    .from('bot_users')
+    .select('chat_id')
+    .eq('is_admin', true);
+  if (!error && data) {
+    for (const row of data) admins.add(Number(row.chat_id));
+  }
+}
+
+loadAdmins().catch(() => {});
 
 async function getBalance(chatId) {
   const { data, error } = await supabase
@@ -85,6 +98,11 @@ bot.onText(/\/start/, async (msg) => {
     mainMenu());
 });
 
+bot.onText(/\/id/, async (msg) => {
+  await ensureUser(msg.chat.id);
+  await bot.sendMessage(msg.chat.id, `Your chat ID: ${msg.chat.id}`);
+});
+
 bot.on('message', async (msg) => {
   if (!msg.text) return;
   const chatId = msg.chat.id;
@@ -121,6 +139,7 @@ bot.on('message', async (msg) => {
     const parts = msg.text.trim().split(/\s+/);
     if (parts[0] === adminPassword && parts[1] === adminPin) {
       admins.add(chatId);
+      await supabase.from('bot_users').update({ is_admin: true }).eq('chat_id', chatId);
       await bot.sendMessage(chatId, 'Admin login successful.', {
         reply_markup: {
           keyboard: [
@@ -133,6 +152,36 @@ bot.on('message', async (msg) => {
     } else {
       await bot.sendMessage(chatId, 'Invalid admin password or PIN.');
     }
+  } else if (admins.has(chatId) && msg.text === 'Add Balance') {
+    addBalanceDraft.set(chatId, { step: 'chatId' });
+    await bot.sendMessage(chatId, 'Send the user chat ID.');
+  } else if (admins.has(chatId) && addBalanceDraft.has(chatId)) {
+    const draft = addBalanceDraft.get(chatId);
+    if (draft.step === 'chatId') {
+      const targetChatId = Number(msg.text.trim());
+      if (!Number.isInteger(targetChatId)) {
+        await bot.sendMessage(chatId, 'Invalid chat ID.');
+        return;
+      }
+      draft.targetChatId = targetChatId;
+      draft.step = 'amount';
+      await bot.sendMessage(chatId, 'Send the balance amount in BDT.');
+    } else if (draft.step === 'amount') {
+      const amount = Number(msg.text.trim());
+      if (!Number.isFinite(amount) || amount <= 0) {
+        await bot.sendMessage(chatId, 'Enter a valid amount.');
+        return;
+      }
+      const balance = await getBalance(draft.targetChatId);
+      await supabase.from('bot_users')
+        .update({ balance: balance + amount })
+        .eq('chat_id', draft.targetChatId);
+      addBalanceDraft.delete(chatId);
+      await bot.sendMessage(chatId, `${amount.toFixed(2)} BDT added to chat ${draft.targetChatId}.`);
+      await bot.sendMessage(draft.targetChatId, `Admin added ${amount.toFixed(2)} BDT to your balance.`);
+    }
+  } else if (admins.has(chatId) && msg.text === 'Back') {
+    await bot.sendMessage(chatId, 'Admin menu closed.', mainMenu());
   } else if (depositDraft.has(chatId)) {
     const draft = depositDraft.get(chatId);
     if (draft.step === 'amount') {
